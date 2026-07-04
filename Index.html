@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>クレイジー卓球マスター</title>
+    <style>
+        body { background-color: #0d0d1a; color: white; text-align: center; font-family: 'Segoe UI', sans-serif; margin: 0; overflow: hidden; }
+        #menu, #result { margin-top: 40px; }
+        .btn { display: block; width: 250px; margin: 15px auto; padding: 12px; font-size: 18px; font-weight: bold; border-radius: 8px; border: none; cursor: pointer; transition: 0.3s; }
+        .primary { background-color: #00ff7f; color: #000; }
+        .danger { background-color: #ff00ff; color: white; }
+        .btn:disabled { background-color: #444; color: #777; cursor: not-allowed; }
+        
+        .setting-group { margin: 20px auto; width: 300px; display: flex; justify-content: space-around; background: #222; padding: 10px; border-radius: 10px; }
+        .setting-group label { cursor: pointer; padding: 5px 10px; border-radius: 5px; }
+        .setting-group input { display: none; }
+        .setting-group input:checked + span { background: #00ff7f; color: black; padding: 5px 10px; border-radius: 5px; }
+
+        canvas { background-color: #000; display: none; margin: 20px auto; border: 2px solid #00ff7f; transition: height 0.2s ease-in-out; }
+    </style>
+</head>
+<body>
+
+    <div id="menu">
+        <h1 style="color:#00ff7f; font-size: 36px;">CRAZY PONG</h1>
+        
+        <div style="margin-bottom: 10px;">マッチ点数を選択:</div>
+        <div class="setting-group">
+            <label><input type="radio" name="pts" value="3"><span>3点</span></label>
+            <label><input type="radio" name="pts" value="5"><span>5点</span></label>
+            <label><input type="radio" name="pts" value="11" checked><span>11点</span></label>
+        </div>
+
+        <button id="btn1" class="btn primary" onclick="startGame(1)">初級モード</button>
+        <button id="btn2" class="btn primary" onclick="startGame(2)" disabled>中級モード (ロック中)</button>
+        <button id="btn3" class="btn primary" onclick="startGame(3)" disabled>上級モード (ロック中)</button>
+        <button id="crazyBtn" class="btn danger" onclick="startGame(4)" disabled>CRAZY MODE (ロック中)</button>
+    </div>
+
+    <canvas id="pongCanvas" width="350" height="500"></canvas>
+
+    <div id="result" style="display: none;">
+        <h1 id="resultText" style="font-size: 48px;">WIN</h1>
+        <button class="btn primary" onclick="backToMenu()">メニューに戻る</button>
+    </div>
+
+    <script>
+        const canvas = document.getElementById("pongCanvas");
+        const ctx = canvas.getContext("2d");
+        
+        let gameInterval;
+        let currentMode = 1;
+        let unlockedLevel = 1;
+        let winScoreLimit = 11;
+        
+        let isDarkMode = false;
+        let darkTimer = 0;
+        let tableShrinkPhase = 0;
+
+        const user = { x: 10, y: 200, width: 10, height: 80, color: "#00ff7f", score: 0 };
+        const computer = { x: 330, y: 200, width: 10, height: 80, color: "#ff00ff", score: 0 };
+        let balls = [];
+
+        const modeSettings = {
+            1: { ballSpeed: 4, cpuSpeed: 0.05, ballCount: 1 },
+            2: { ballSpeed: 6, cpuSpeed: 0.1, ballCount: 1 },
+            3: { ballSpeed: 8, cpuSpeed: 0.18, ballCount: 1 },
+            4: { ballSpeed: 6, cpuSpeed: 0.2, ballCount: 2 } // Crazy: 多球
+        };
+
+        function createBall() {
+            return {
+                x: canvas.width / 2, y: canvas.height / 2, radius: 8,
+                speed: modeSettings[currentMode].ballSpeed,
+                velocityX: modeSettings[currentMode].ballSpeed * (Math.random() > 0.5 ? 1 : -1),
+                velocityY: modeSettings[currentMode].ballSpeed * (Math.random() > 0.5 ? 1 : -1)
+            };
+        }
+
+        canvas.addEventListener("touchmove", (e) => {
+            e.preventDefault();
+            let rect = canvas.getBoundingClientRect();
+            let touch = e.touches[0];
+            let scaleY = canvas.height / rect.height;
+            user.y = (touch.clientY - rect.top) * scaleY - user.height / 2;
+        }, { passive: false });
+
+        canvas.addEventListener("mousemove", (e) => {
+            let rect = canvas.getBoundingClientRect();
+            let scaleY = canvas.height / rect.height;
+            user.y = (e.clientY - rect.top) * scaleY - user.height / 2;
+        });
+
+        function drawRect(x, y, w, h, color) { ctx.fillStyle = color; ctx.fillRect(x, y, w, h); }
+        function drawArc(x, y, r, color) { ctx.fillStyle = color; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI*2); ctx.fill(); }
+        function drawText(txt, x, y, color) { ctx.fillStyle = color; ctx.font = "30px Orbitron, sans-serif"; ctx.fillText(txt, x, y); }
+
+        function collision(b, p) {
+            return b.x + b.radius > p.x && b.x - b.radius < p.x + p.width &&
+                   b.y + b.radius > p.y && b.y - b.radius < p.y + p.height;
+        }
+
+        function update() {
+            // クレイジーモード：卓球台の縮小
+            if (currentMode === 4) {
+                tableShrinkPhase += 0.02;
+                let scaleFactor = 0.8 + Math.sin(tableShrinkPhase) * 0.2; // 60%~100%
+                canvas.style.height = (500 * scaleFactor) + "px";
+                
+                darkTimer++;
+                if (darkTimer > 180) { isDarkMode = !isDarkMode; darkTimer = 0; }
+            }
+
+            let targetBall = balls[0];
+            for(let b of balls) if(b.x > targetBall.x) targetBall = b;
+            computer.y += (targetBall.y - (computer.y + computer.height/2)) * modeSettings[currentMode].cpuSpeed;
+
+            for (let i = 0; i < balls.length; i++) {
+                let b = balls[i];
+                b.x += b.velocityX; b.y += b.velocityY;
+
+                if (b.y + b.radius > canvas.height || b.y - b.radius < 0) b.velocityY = -b.velocityY;
+
+                let player = (b.x < canvas.width / 2) ? user : computer;
+                if (collision(b, player)) {
+                    let collidePoint = (b.y - (player.y + player.height/2)) / (player.height/2);
+                    let angle = (Math.PI/4) * collidePoint;
+                    let dir = (b.x < canvas.width/2) ? 1 : -1;
+                    b.velocityX = dir * b.speed * Math.cos(angle);
+                    b.velocityY = b.speed * Math.sin(angle);
+                    b.speed += 0.2;
+                }
+
+                if (b.x - b.radius < 0) { computer.score++; checkWin(); resetBalls(); break; }
+                else if (b.x + b.radius > canvas.width) { user.score++; checkWin(); resetBalls(); break; }
+            }
+        }
+
+        function checkWin() {
+            if (user.score >= winScoreLimit || computer.score >= winScoreLimit) {
+                clearInterval(gameInterval);
+                let win = user.score >= winScoreLimit;
+                if (win && currentMode === unlockedLevel && unlockedLevel < 4) unlockedLevel++;
+                
+                document.getElementById("pongCanvas").style.display = "none";
+                document.getElementById("result").style.display = "block";
+                document.getElementById("resultText").innerText = win ? "VICTORY" : "GAME OVER";
+                document.getElementById("resultText").style.color = win ? "#00ff7f" : "#ff00ff";
+            }
+        }
+
+        function resetBalls() {
+            balls = [];
+            for (let i = 0; i < modeSettings[currentMode].ballCount; i++) {
+                balls.push(createBall());
+            }
+        }
+
+        function render() {
+            drawRect(0, 0, canvas.width, canvas.height, "BLACK");
+            if (isDarkMode && currentMode === 4) {
+                drawRect(0, 0, canvas.width, canvas.height, "rgba(0,0,0,0.92)");
+                drawRect(user.x, user.y, user.width, user.height, "rgba(0,255,127,0.2)");
+            } else {
+                drawText(user.score, canvas.width/4, 50, "white");
+                drawText(computer.score, 3*canvas.width/4, 50, "white");
+                drawRect(user.x, user.y, user.width, user.height, user.color);
+                drawRect(computer.x, computer.y, computer.width, computer.height, computer.color);
+                balls.forEach(b => drawArc(b.x, b.y, b.radius, "white"));
+            }
+        }
+
+        function startGame(mode) {
+            currentMode = mode;
+            user.score = 0; computer.score = 0;
+            isDarkMode = false; darkTimer = 0; tableShrinkPhase = 0;
+            winScoreLimit = parseInt(document.querySelector('input[name="pts"]:checked').value);
+            
+            document.getElementById("menu").style.display = "none";
+            document.getElementById("pongCanvas").style.display = "block";
+            resetBalls();
+            gameInterval = setInterval(() => { update(); render(); }, 1000/60);
+        }
+
+        function backToMenu() {
+            document.getElementById("result").style.display = "none";
+            document.getElementById("menu").style.display = "block";
+            canvas.style.height = "500px";
+            updateButtons();
+        }
+
+        function updateButtons() {
+            if (unlockedLevel >= 2) { btn2.disabled = false; btn2.innerText = "中級モード"; }
+            if (unlockedLevel >= 3) { btn3.disabled = false; btn3.innerText = "上級モード"; }
+            if (unlockedLevel >= 4) { crazyBtn.disabled = false; crazyBtn.innerText = "CRAZY MODE ON"; }
+        }
+    </script>
+</body>
+</html>
+
+卓球ゲームのデザインと実装プランをスライド形式でまとめました。ゲームのコードと併せて、設計の意図もぜひご確認ください！
+
